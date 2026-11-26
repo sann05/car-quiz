@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Car Quiz</title>
+<!-- Playables SDK must load before any game code (cert: integration 1.1) -->
+<script src="https://www.youtube.com/game_api/v1"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0a2a; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; position: fixed; left: 0; top: 0; }   /* size set from JS: 100vh != the visible height on phones */
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* Car Quiz — "which brand is this car?" for a 3-year-old.
+   A car photo sits in a big frame (quiz-show stage); 4 answer plates below, each a brand
+   logo + name. The child cannot read, so the logo is the answer and a voice says the name.
+   Wrong pick: the plate just greys out, try again (no sad faces, no "X"). Right pick: green,
+   chime, star, the car drives away and the next one drives in. 10 cars = a round, then a cup.
+
+   Art: car photos (assets/cars) and logos (assets/logos) from the owner's image model.
+   No fallback art: a plain loading screen shows until every image has loaded (failed files
+   are retried), then the game starts. Prompts: design/art-prompts.md.
+   Studio rules: gameplay randomness = grand() (seed in S.rs); update() is pure sim;
+   tools/playtest-api.js + tools/bench.js are dev-only hooks. */
+
+// ---------- Tuning & rounds ----------
+const TUNING = { questions: 10, options: 4, enterTime: 0.95, lockTime: 0.6, rightTime: 1.9, leaveTime: 0.6 };
+/*LEVELS-BEGIN*/
+// One "level" = one round of 10 cars; the round number only changes the seed.
+const LEVEL_DATA = [ { beat: 'round', questions: 10 } ];
+/*LEVELS-END*/
+
+/*CARS-BEGIN*/
+// Brands: name is shown on the plate and spoken; logo = 256x256 PNG, transparent background.
+const BRANDS = [
+  { id: 'toyota',      name: 'Toyota', logo: 'assets/logos/toyota.png' },
+  { id: 'bmw',         name: 'BMW', logo: 'assets/logos/bmw.png' },
+  { id: 'mercedes',    name: 'Mercedes', logo: 'assets/logos/mercedes.png' },
+  { id: 'audi',        name: 'Audi', logo: 'assets/logos/audi.png' },
+  { id: 'volkswagen',  name: 'Volkswagen', logo: 'assets/logos/volkswagen.png' },
+  { id: 'ford',        name: 'Ford', logo: 'assets/logos/ford.png' },
+  { id: 'tesla',       name: 'Tesla', logo: 'assets/logos/tesla.png' },
+  { id: 'ferrari',     name: 'Ferrari', logo: 'assets/logos/ferrari.png' },
+  { id: 'lamborghini', name: 'Lamborghini', logo: 'assets/logos/lamborghini.png' },
+  { id: 'porsche',     name: 'Porsche', logo: 'assets/logos/porsche.png' },
+  { id: 'kia',         name: 'Kia', logo: 'assets/logos/kia.png' },
+  { id: 'hyundai',     name: 'Hyundai', logo: 'assets/logos/hyundai.png' },
+  { id: 'volvo',       name: 'Volvo', logo: 'assets/logos/volvo.png' },
+  { id: 'nissan',      name: 'Nissan', logo: 'assets/logos/nissan.png' },
+  { id: 'renault',     name: 'Renault', logo: 'assets/logos/renault.png' },
+  { id: 'lada',        name: 'Lada', logo: 'assets/logos/lada.png' },
+];
+// Cars: one photo each, 1024x768, the car faces right (it drives in from the left).
+// More cars: add a line here and the file in assets/cars (prompts: design/art-prompts.md).
+const CARS = [
+  { brand: 'toyota', img: 'assets/cars/toyota-1.jpg' }, { brand: 'toyota', img: 'assets/cars/toyota-2.jpg' },
+  { brand: 'bmw', img: 'assets/cars/bmw-1.jpg' }, { brand: 'bmw', img: 'assets/cars/bmw-2.jpg' },
+  { brand: 'mercedes', img: 'assets/cars/mercedes-1.jpg' }, { brand: 'mercedes', img: 'assets/cars/mercedes-2.jpg' },
+  { brand: 'audi', img: 'assets/cars/audi-1.jpg' }, { brand: 'audi', img: 'assets/cars/audi-2.jpg' },
+  { brand: 'volkswagen', img: 'assets/cars/volkswagen-1.jpg' }, { brand: 'volkswagen', img: 'assets/cars/volkswagen-2.jpg' },
+  { brand: 'ford', img: 'assets/cars/ford-1.jpg' }, { brand: 'ford', img: 'assets/cars/ford-2.jpg' },
+  { brand: 'tesla', img: 'assets/cars/tesla-1.jpg' }, { brand: 'tesla', img: 'assets/cars/tesla-2.jpg' },
+  { brand: 'ferrari', img: 'assets/cars/ferrari-1.jpg' }, { brand: 'ferrari', img: 'assets/cars/ferrari-2.jpg' },
+  { brand: 'lamborghini', img: 'assets/cars/lamborghini-1.jpg' }, { brand: 'lamborghini', img: 'assets/cars/lamborghini-2.jpg' },
+  { brand: 'porsche', img: 'assets/cars/porsche-1.jpg' }, { brand: 'porsche', img: 'assets/cars/porsche-2.jpg' },
+  { brand: 'kia', img: 'assets/cars/kia-1.jpg' }, { brand: 'kia', img: 'assets/cars/kia-2.jpg' },
+  { brand: 'hyundai', img: 'assets/cars/hyundai-1.jpg' }, { brand: 'hyundai', img: 'assets/cars/hyundai-2.jpg' },
+  { brand: 'volvo', img: 'assets/cars/volvo-1.jpg' }, { brand: 'volvo', img: 'assets/cars/volvo-2.jpg' },
+  { brand: 'nissan', img: 'assets/cars/nissan-1.jpg' }, { brand: 'nissan', img: 'assets/cars/nissan-2.jpg' },
+  { brand: 'renault', img: 'assets/cars/renault-1.jpg' }, { brand: 'renault', img: 'assets/cars/renault-2.jpg' },
+  { brand: 'lada', img: 'assets/cars/lada-1.jpg' }, { brand: 'lada', img: 'assets/cars/lada-2.jpg' },
+];
+/*CARS-END*/
+const BRAND = Object.fromEntries(BRANDS.map(b => [b.id, b]));
+
+// ---------- Language (UI is nearly text-free; the voice uses the device language) ----------
+const LANG = (new URLSearchParams(location.search).get('lang') || (typeof navigator !== 'undefined' && navigator.language) || 'en').toLowerCase();   // ?lang=ru to test
+const RU = LANG.startsWith('ru') || LANG.startsWith('be') || LANG.startsWith('uk');
+const T = RU
+  ? { title: 'Чья это машина?' }
+  : { title: 'Which car is it?' };
+
+// ---------- Deterministic RNG (state lives in S, so a round replays exactly) ----------
+function grand() { let t = (S.rs = (S.rs + 0x6D2B79F5) | 0); t = Math.imul(t ^ t >>> 15, 1 | t); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
+function gshuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(grand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// ---------- Playables SDK bridge (falls back to localStorage outside YouTube) ----------
+const YT = (typeof ytgame !== 'undefined' && ytgame.IN_PLAYABLES_ENV) ? ytgame : null;
+const URLQ = new URLSearchParams(location.search);
+const DEBUG = URLQ.has('debug');               // ?debug: a sound status line, for checking on a phone
+const DEV = !YT && (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || URLQ.has('dev'));
+const SAVE_KEY = 'car-quiz-save-v1';
+let saveLoaded = false;
+
+async function loadSave() {
+  try {
+    const raw = YT ? await YT.game.loadData() : localStorage.getItem(SAVE_KEY);
+    if (raw) return Object.assign({ level: 1, best: 0 }, JSON.parse(raw));
+  } catch (e) { /* corrupt or unavailable: start fresh */ }
+  return { level: 1, best: 0 };
+}
+function persist(level = S.level) {
+  if (!saveLoaded) return;
+  const data = JSON.stringify({ level, best: S.best });
+  try { if (YT) YT.game.saveData(data).catch(() => {}); else localStorage.setItem(SAVE_KEY, data); } catch (e) {}
+}
+
+// ---------- Audio + voice (respects YouTube mute; nothing before the first input) ----------
+const AU = { ctx: null, master: null, enabled: YT ? YT.system.isAudioEnabled() : true };
+// Phones only allow sound from a touch at its END (touchend / pointerup / click): touchstart and a
+// touch pointerdown do not count as a user gesture. So the game reacts on pointerdown, and every
+// end-of-touch also (re)unlocks audio.
+function audioInit() {
+  if (!AU.ctx) {
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';   // iPhone: play even with the silent switch on
+      AU.ctx = new (window.AudioContext || window.webkitAudioContext)(); AU.master = AU.ctx.createGain(); AU.master.connect(AU.ctx.destination); setAudio(AU.enabled);
+    } catch (e) { return; }
+    decodeVoices();
+  }
+  if (AU.ctx.state !== 'running' && !S.paused) {
+    try {
+      AU.ctx.resume();
+      const b = AU.ctx.createBuffer(1, 1, 22050), src = AU.ctx.createBufferSource();   // old iOS: a played buffer unlocks
+      src.buffer = b; src.connect(AU.ctx.destination); src.start(0);
+    } catch (e) {}
+  }
+}
+['pointerup', 'touchend', 'click'].forEach(t => window.addEventListener(t, audioInit, { passive: true }));
+function setAudio(on) { AU.enabled = on; if (AU.master) AU.master.gain.value = on ? 0.5 : 0; if (!on) hush(); }
+if (YT) YT.system.onAudioEnabledChange(setAudio);
+function quiet() { return S.sim || !AU.ctx || !AU.enabled || S.paused; }
+function tone(freq, dur = 0.12, delay = 0, type = 'sine', vol = 0.25, slideTo = 0) {
+  if (quiet()) return;
+  const o = AU.ctx.createOscillator(), g = AU.ctx.createGain(), t = AU.ctx.currentTime + delay;
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(AU.master); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap:   () => tone(660, 0.09, 0, 'triangle', 0.2),
+  right: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, i * 0.09, 'triangle', 0.25)),
+  soft:  () => { tone(392, 0.16, 0, 'sine', 0.18); tone(330, 0.2, 0.12, 'sine', 0.16); },   // not a buzzer
+  vroom: () => tone(90, 0.5, 0, 'sawtooth', 0.06, 180),
+  cup:   () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, 0.25, i * 0.11, 'triangle', 0.22)),
+};
+// Voice: recorded clips (assets/voice/<lang>/<key>.wav, made with the macOS "Milena" voice) played
+// through Web Audio, so they follow YouTube mute and pause and sound the same on every phone.
+// Languages without clips fall back to the device's speech synthesis.
+const VOICE_LANG = 'ru';                       // one recorded voice for every device language (the player is Russian-speaking)
+const VOICE_KEYS = BRANDS.map(b => b.id);      // only the tapped brand is ever spoken
+const VOICE = { raw: {}, buf: {}, playing: [], until: 0 };
+const voiceFile = k => `assets/voice/${VOICE_LANG}/${k}.wav`;   // plain WAV: every browser decodes it
+function decodeVoices() {
+  if (!AU.ctx) return;
+  Object.keys(VOICE.raw).forEach(k => {
+    if (VOICE.buf[k] || !VOICE.raw[k]) return;
+    const data = VOICE.raw[k]; VOICE.raw[k] = null;
+    try { AU.ctx.decodeAudioData(data, b => { VOICE.buf[k] = b; }, () => {}); } catch (e) {}
+  });
+}
+function stopVoice() {
+  VOICE.playing.forEach(src => { try { src.stop(); } catch (e) {} });
+  VOICE.playing = []; VOICE.until = 0;
+  try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch (e) {}
+}
+// Speaks line `key` (text is for speech synthesis only). interrupt=false queues after the current line.
+// Returns how long the line lasts, in seconds, so the game can wait for it.
+function speak(key, text, interrupt = true) {
+  const b = VOICE.buf[key], dur = b ? b.duration : 0.45 + 0.07 * text.length;
+  if (quiet()) return dur;
+  if (interrupt) stopVoice();
+  if (b) {
+    const src = AU.ctx.createBufferSource(), now = AU.ctx.currentTime, at = Math.max(now, VOICE.until);
+    src.buffer = b; src.connect(AU.master); src.start(at);
+    VOICE.until = at + b.duration; VOICE.playing.push(src);
+    src.onended = () => { VOICE.playing = VOICE.playing.filter(x => x !== src); };
+    return dur;
+  }
+  if (typeof speechSynthesis === 'undefined') return dur;
+  try {
+    const u = new SpeechSynthesisUtterance(text); u.lang = LANG; u.rate = 0.9; u.pitch = 1.15;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+  return dur;
+}
+function hush() { stopVoice(); }
+
+// ---------- Images: everything loads up front; failures are retried; no fallback art ----------
+const IMG = {};
+const ASSETS = [...new Set([...CARS.map(c => c.img), ...BRANDS.map(b => b.logo)])];
+const LOAD = { done: 0, total: ASSETS.length + VOICE_KEYS.length, ready: false };
+function loadOne(src, tries, onDone) {
+  const im = new Image();
+  im.onload = () => { if (IMG[src]) return; IMG[src] = im; if (++LOAD.done === LOAD.total) onDone(); };
+  im.onerror = () => setTimeout(() => loadOne(src, tries + 1, onDone), Math.min(4000, 400 * (tries + 1)));
+  im.src = tries ? `${src}?retry=${tries}` : src;
+}
+function loadVoice(k, tries, onDone) {
+  if (typeof fetch === 'undefined') return;     // headless tools: no network, no sound
+  fetch(tries ? `${voiceFile(k)}?retry=${tries}` : voiceFile(k))
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(data => { if (k in VOICE.raw) return; VOICE.raw[k] = data; decodeVoices(); if (++LOAD.done === LOAD.total) onDone(); })
+    .catch(() => setTimeout(() => loadVoice(k, tries + 1, onDone), Math.min(4000, 400 * (tries + 1))));
+}
+function loadAll() {
+  return new Promise(res => {
+    if (!LOAD.total) res();
+    ASSETS.forEach(src => loadOne(src, 0, res));
+    VOICE_KEYS.forEach(k => loadVoice(k, 0, res));
+  });
+}
+const img = src => IMG[src] || null;
+
+// ---------- State ----------
+const S = { lockFor: 0.6, level: 1, state: 'menu', stateT: 0, rs: 1, sim: false, paused: false, best: 0,
+            qs: [], qi: 0, picked: -1, tries: 0, stars: [], wobble: [9, 9, 9, 9], wrong: [false, false, false, false] };
+
+function buildRound(n) {
+  S.rs = n * 7919 + 1;
+  const withCars = gshuffle(BRANDS.filter(b => CARS.some(c => c.brand === b.id)).map(b => b.id));
+  const qs = [];
+  for (let i = 0; i < TUNING.questions; i++) {
+    const brand = withCars[i % withCars.length];
+    const cars = CARS.filter(c => c.brand === brand);
+    const car = cars[Math.floor(grand() * cars.length)];
+    const others = gshuffle(BRANDS.map(b => b.id).filter(id => id !== brand)).slice(0, TUNING.options - 1);
+    const options = gshuffle([brand, ...others]);
+    qs.push({ car, brand, options, answer: options.indexOf(brand) });
+  }
+  return qs;
+}
+function startLevel(n) {
+  Object.assign(S, { level: n, state: 'menu', stateT: 0, qi: 0, stars: [], picked: -1 });
+  S.qs = buildRound(n);
+}
+function setState(s) { S.state = s; S.stateT = 0; DRAW.need = true; }
+const DRAW = { need: true, last: -1e9, was: true };   // see frame(): draw only while something moves
+function startQuestion(i) {
+  Object.assign(S, { qi: i, picked: -1, tries: 0, wrong: [false, false, false, false], wobble: [9, 9, 9, 9] });
+  setState('enter');
+  if (!S.sim) SFX.vroom();
+}
+function startRound() { startQuestion(0); }
+
+// ---------- Simulation ----------
+function update(dt) {
+  S.stateT += dt;
+  for (let i = 0; i < 4; i++) S.wobble[i] += dt;
+  if (S.state === 'enter' && S.stateT >= TUNING.enterTime) setState('ask');
+  else if (S.state === 'lock' && S.stateT >= S.lockFor) reveal();
+  else if (S.state === 'right' && S.stateT >= TUNING.rightTime) setState('leave');
+  else if (S.state === 'leave' && S.stateT >= TUNING.leaveTime) {
+    if (S.qi + 1 < S.qs.length) startQuestion(S.qi + 1); else finishRound();
+  }
+}
+function pick(i) {                             // the game's one verb: choose answer plate i
+  if (S.state !== 'ask' || S.wrong[i]) return false;
+  S.picked = i; S.tries++; setState('lock');
+  S.lockFor = TUNING.lockTime;
+  if (!S.sim) {                                // say the tapped brand; green / grey only after the name
+    SFX.tap();
+    const id = S.qs[S.qi].options[i];
+    S.lockFor = Math.max(TUNING.lockTime, speak(id, BRAND[id].name) + 0.05);
+  }
+  return true;
+}
+function reveal() {
+  const q = S.qs[S.qi];
+  if (S.picked === q.answer) {
+    S.stars[S.qi] = S.tries === 1 ? 2 : 1;      // 2 = first try (gold), 1 = found it (still a star)
+    setState('right');
+    if (!S.sim) { SFX.right(); burst(); }
+  } else {
+    S.wrong[S.picked] = true; S.wobble[S.picked] = 0; S.picked = -1;
+    setState('ask');
+    if (!S.sim) SFX.soft();
+  }
+}
+function finishRound() {
+  setState('final');
+  if (S.sim) return;
+  S.best = Math.max(S.best, S.level); persist(S.level + 1);
+  if (YT) YT.engagement.sendScore({ value: S.best }).catch(() => {});
+  SFX.cup();
+  for (let k = 0; k < 4; k++) setTimeout(() => burst(W * rand(0.2, 0.8), H * rand(0.2, 0.5)), k * 350);
+}
+
+// ---------- Canvas & layout ----------
+const cv = document.getElementById('c');
+let ctx = cv.getContext('2d');                 // swapped while painting into a cache bitmap
+let W = 0, H = 0, DPR = 1, L = null;
+// Battery: everything that does not change from frame to frame (background, frame, photos, plates,
+// buttons) is painted once into a bitmap and then only copied. Shadows and gradients are expensive
+// on phones; copying a bitmap is not.
+const CACHE = new Map(), CACHE_PX = 12e6;     // least-recently-used, ~48 MB of bitmaps at most
+let cachePx = 0;
+function cached(key, w, h, ox, oy, paint) {    // bitmap of a w x h area whose top-left is (ox, oy)
+  let c = CACHE.get(key);
+  if (c) { CACHE.delete(key); CACHE.set(key, c); return c; }        // mark as recently used
+  c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(w * DPR)); c.height = Math.max(1, Math.ceil(h * DPR));
+  const g = c.getContext('2d'), old = ctx;
+  g.setTransform(DPR, 0, 0, DPR, -ox * DPR, -oy * DPR); ctx = g;
+  try { paint(); } finally { ctx = old; }
+  CACHE.set(key, c); cachePx += c.width * c.height;
+  for (const [k, v] of CACHE) {                // evict the oldest until under budget
+    if (cachePx <= CACHE_PX || k === key) break;
+    CACHE.delete(k); cachePx -= v.width * v.height; v.width = v.height = 0;
+  }
+  return c;
+}
+function cacheClear() { CACHE.forEach(v => { v.width = v.height = 0; }); CACHE.clear(); cachePx = 0; }
+function resize() {
+  // The canvas CSS box and its drawing size must be the same visible area, or taps land off the
+  // drawn plates (phone browsers: 100vh includes the hidden toolbar, innerHeight does not).
+  const vv = window.visualViewport;
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.round(vv ? vv.width : window.innerWidth); H = Math.round(vv ? vv.height : window.innerHeight);
+  if (cv.style) { cv.style.width = W + 'px'; cv.style.height = H + 'px'; }
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  L = layout(); cacheClear(); DRAW.need = true;
+}
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+
+function layout() {
+  const m = Math.min(W, H), pad = Math.max(10, m * 0.035), gap = Math.max(8, m * 0.022);
+  const progH = Math.max(30, Math.min(52, m * 0.085));
+  const prog = { x: pad, y: pad, w: W - 2 * pad, h: progH };
+  const top = prog.y + prog.h + gap;
+  let photo, rows = [];
+  if (H >= W * 1.05) {                         // portrait: photo on top, 4 plates stacked
+    const ph = Math.min((W - 2 * pad) * 0.72, (H - top - pad) * 0.48);
+    photo = { x: pad, y: top, w: W - 2 * pad, h: ph };
+    const ay = photo.y + photo.h + gap * 1.6, ah = H - pad - ay;
+    const rh = Math.min(96, (ah - 3 * gap) / 4), total = rh * 4 + gap * 3, y0 = ay + (ah - total) / 2;
+    for (let i = 0; i < 4; i++) rows.push({ x: pad, y: y0 + i * (rh + gap), w: W - 2 * pad, h: rh });
+  } else {                                     // landscape: photo left, plates right
+    const pw = (W - 3 * pad) * 0.58, ph = Math.min(H - top - pad, pw * 0.75);
+    photo = { x: pad, y: top + (H - top - pad - ph) / 2, w: pw, h: ph };
+    const ax = photo.x + pw + pad * 1.3, aw = W - pad - ax;
+    const rh = Math.min(104, (H - top - pad - 3 * gap) / 4), total = rh * 4 + gap * 3, y0 = top + (H - top - pad - total) / 2;
+    for (let i = 0; i < 4; i++) rows.push({ x: ax, y: y0 + i * (rh + gap), w: aw, h: rh });
+  }
+  return { pad, gap, prog, photo, rows, m, ox: 0, oy: 0, sc: 1 };   // ox/oy/sc: studio/tools/shoot.mjs maps rects to pixels
+}
+
+// ---------- Drawing helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const easeOutCubic = p => 1 - Math.pow(1 - p, 3);
+const easeInCubic = p => p * p * p;
+const easeOutBack = p => { const c = 1.7; return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2); };
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2); ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function lozenge(x, y, w, h) {                 // quiz-show answer plate: pointed ends
+  const d = h * 0.32; ctx.beginPath();
+  ctx.moveTo(x, y + h / 2); ctx.lineTo(x + d, y); ctx.lineTo(x + w - d, y); ctx.lineTo(x + w, y + h / 2);
+  ctx.lineTo(x + w - d, y + h); ctx.lineTo(x + d, y + h); ctx.closePath();
+}
+function vgrad(y0, y1, stops) { const g = ctx.createLinearGradient(0, y0, 0, y1); stops.forEach((c, i) => g.addColorStop(i / (stops.length - 1), c)); return g; }
+function shade(hex, k) {                       // k > 0 lighter, k < 0 darker
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const f = v => Math.round(k >= 0 ? v + (255 - v) * k : v * (1 + k));
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+function label(s, x, y, size, col = '#fff', align = 'center', maxW = 0, weight = 800) {
+  ctx.font = `${weight} ${size}px "Nunito", "Arial Rounded MT Bold", system-ui, sans-serif`;
+  if (maxW) { const w = ctx.measureText(s).width; if (w > maxW) { size *= maxW / w; ctx.font = `${weight} ${size}px "Nunito", "Arial Rounded MT Bold", system-ui, sans-serif`; } }
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.16; ctx.strokeStyle = 'rgba(0,0,30,.55)'; ctx.strokeText(s, x, y);
+  ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+function starPath(x, y, r, inner = 0.48) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr2 = i % 2 ? r * inner : r; ctx.lineTo(x + Math.cos(a) * rr2, y + Math.sin(a) * rr2); }
+  ctx.closePath();
+}
+function drawStar(x, y, r, gold = true) {
+  starPath(x, y, r); ctx.fillStyle = gold ? vgrad(y - r, y + r, ['#fff6b0', '#ffd23a', '#f0a000']) : vgrad(y - r, y + r, ['#ffffff', '#d6def0', '#a8b4cc']);
+  ctx.fill(); ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.strokeStyle = gold ? '#b86a00' : '#6c7894'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+
+// ---------- Background: quiz-show stage, but friendly ----------
+const SPARKS = Array.from({ length: 60 }, () => ({ x: Math.random(), y: Math.random(), s: rand(0.6, 2), a: rand(0.15, 0.45) }));
+function paintBg() {
+  const g = ctx.createRadialGradient(W / 2, H * 0.28, 0, W / 2, H * 0.35, Math.max(W, H) * 0.85);
+  g.addColorStop(0, '#4b36b0'); g.addColorStop(0.42, '#22196a'); g.addColorStop(1, '#090726');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const R = Math.max(W, H) * 1.4;
+  for (let i = 0; i < 12; i++) {               // spotlight beams
+    const a = i * Math.PI * 2 / 12, s = 0.07;
+    ctx.beginPath(); ctx.moveTo(W / 2, H * 0.3);
+    ctx.lineTo(W / 2 + Math.cos(a - s) * R, H * 0.3 + Math.sin(a - s) * R); ctx.lineTo(W / 2 + Math.cos(a + s) * R, H * 0.3 + Math.sin(a + s) * R);
+    ctx.fillStyle = i % 2 ? 'rgba(110,120,255,0.045)' : 'rgba(255,120,220,0.035)'; ctx.fill();
+  }
+  SPARKS.forEach(p => { ctx.fillStyle = `rgba(255,255,255,${p.a})`; ctx.beginPath(); ctx.arc(p.x * W, p.y * H, p.s, 0, 7); ctx.fill(); });
+  ctx.restore();
+}
+function drawBg() { ctx.drawImage(cached(`bg|${W}x${H}`, W, H, 0, 0, paintBg), 0, 0, W, H); }
+
+// ---------- Progress: 10 star slots ----------
+function drawProgress(t) {
+  const P = L.prog, n = TUNING.questions, s = Math.min(P.h, (P.w - (n - 1) * 6) / n), gap = Math.min(10, (P.w - n * s) / (n - 1));
+  const x0 = P.x + (P.w - (n * s + (n - 1) * gap)) / 2, cy = P.y + P.h / 2;
+  for (let i = 0; i < n; i++) {
+    const cx = x0 + i * (s + gap) + s / 2, r = s * 0.46;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.fillStyle = 'rgba(8,10,40,.75)'; ctx.fill();
+    const cur = i === S.qi && S.state !== 'final' && S.state !== 'menu';
+    ctx.lineWidth = cur ? 3 : 1.5; ctx.strokeStyle = cur ? '#ffaa28' : 'rgba(170,185,255,.55)'; ctx.stroke();
+    if (S.stars[i]) {
+      let k = 1;
+      if (i === S.qi && S.state === 'right') k = easeOutBack(clamp((S.stateT - 0.25) / 0.4));
+      if (k > 0) drawStar(cx, cy + 1, r * 0.82 * k, S.stars[i] === 2);
+    } else if (!cur) { ctx.beginPath(); ctx.arc(cx, cy, r * 0.18, 0, 7); ctx.fillStyle = 'rgba(170,185,255,.4)'; ctx.fill(); }
+  }
+}
+
+// ---------- Photo frame ----------
+// gold frame with a photo inside; layers = [{ src, slide, alpha }], slide in frame widths
+function drawFrame(P, layers, glow) {
+  const rad = Math.min(P.w, P.h) * 0.07, b = Math.max(5, L.m * 0.014), gp = L.m * 0.08;
+  const ix = P.x + b, iy = P.y + b, iw = P.w - 2 * b, ih = P.h - 2 * b, irad = rad - b * 0.6;
+  ctx.drawImage(cached(`frame|${P.x},${P.y},${P.w}x${P.h}|${glow}`, P.w + 2 * gp, P.h + 2 * gp, P.x - gp, P.y - gp, () => {
+    ctx.save(); ctx.shadowColor = glow; ctx.shadowBlur = L.m * 0.06;
+    rr(P.x, P.y, P.w, P.h, rad); ctx.fillStyle = vgrad(P.y, P.y + P.h, ['#fff1b0', '#e8b23a', '#a86a10', '#f0c850']); ctx.fill(); ctx.restore();
+    rr(ix, iy, iw, ih, irad); ctx.fillStyle = '#0d0b2e'; ctx.fill();
+  }), P.x - gp, P.y - gp, P.w + 2 * gp, P.h + 2 * gp);
+  const sliding = layers.some(l => l.slide);
+  if (sliding) { ctx.save(); rr(ix, iy, iw, ih, irad); ctx.clip(); }
+  layers.forEach(({ src, slide = 0, alpha = 1 }) => {
+    const im = img(src);
+    if (!im || alpha <= 0) return;
+    const fit = cached(`photo|${src}|${iw}x${ih}`, iw, ih, 0, 0, () => {      // cover-fit once, corners rounded
+      rr(0, 0, iw, ih, irad); ctx.clip();
+      const s = Math.max(iw / im.width, ih / im.height), dw = im.width * s, dh = im.height * s;
+      ctx.drawImage(im, (iw - dw) / 2, (ih - dh) / 2, dw, dh);
+      ctx.fillStyle = 'rgba(255,255,255,.10)'; ctx.beginPath();               // glass shine
+      ctx.moveTo(-b, -b); ctx.lineTo(P.w * 0.45 - b, -b); ctx.lineTo(P.w * 0.25 - b, ih + b); ctx.lineTo(-b, ih + b); ctx.fill();
+    });
+    ctx.globalAlpha = alpha; ctx.drawImage(fit, ix + slide * iw, iy, iw, ih); ctx.globalAlpha = 1;
+  });
+  if (sliding) ctx.restore();
+  return b;
+}
+function drawPhoto() {
+  const P = L.photo, q = S.qs[S.qi];
+  if (!q) return;
+  const right = S.state === 'right' || S.state === 'leave';
+  let layers = [{ src: q.car.img }];
+  if (S.state === 'enter') {                   // carousel push: the new car drives in from the left, the old one out to the right
+    const e = easeOutCubic(clamp(S.stateT / TUNING.enterTime)), prev = S.qs[S.qi - 1];
+    layers = prev ? [{ src: prev.car.img, slide: e }, { src: q.car.img, slide: e - 1 }] : [{ src: q.car.img, alpha: e }];
+  }
+  const b = drawFrame(P, layers, right ? 'rgba(80,255,140,.75)' : 'rgba(120,150,255,.6)');
+  if (DEV) label(q.car.img.split('/').pop(), P.x + b + 6, P.y + b + 12, 11, '#ffe680', 'left', 0, 700);
+}
+
+// ---------- Brand badge: the logo on a white disc ----------
+function drawBadge(brand, cx, cy, r, dim) {
+  const logo = img(BRAND[brand].logo);
+  ctx.save(); if (dim) ctx.globalAlpha *= 0.45;
+  ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = r * 0.25; ctx.shadowOffsetY = r * 0.06;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.fillStyle = '#ffffff'; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  if (logo) { const d = r * 1.72; ctx.drawImage(logo, cx - d / 2, cy - d / 2, d, d); }
+  ctx.restore();
+}
+
+// ---------- Answer plates ----------
+function plateLook(i) {
+  const q = S.qs[S.qi];
+  if (S.wrong[i]) return 'wrong';
+  if (S.picked === i && S.state === 'lock') return 'lock';
+  if ((S.state === 'right' || S.state === 'leave') && i === q.answer) return 'right';
+  return 'idle';
+}
+const PLATE = {
+  idle:  { fill: ['#3046c8', '#1a2484', '#0e1450'], line: '#c9d6ff', text: '#ffffff' },
+  lock:  { fill: ['#ffc24a', '#ff8a00', '#c85a00'], line: '#fff1c0', text: '#ffffff' },
+  right: { fill: ['#7dff9a', '#22c04e', '#0d7a2c'], line: '#e0ffe8', text: '#ffffff' },
+  wrong: { fill: ['#4a4e6a', '#33364c', '#22243a'], line: '#6a6f90', text: '#9aa0be' },
+};
+function paintPlate(R, brand, look) {
+  const C = PLATE[look], cy = R.y + R.h / 2;
+  ctx.save();
+  lozenge(R.x, R.y, R.w, R.h);
+  ctx.shadowColor = look === 'right' ? 'rgba(90,255,140,.8)' : look === 'lock' ? 'rgba(255,170,40,.8)' : 'rgba(0,0,0,.4)';
+  ctx.shadowBlur = look === 'right' || look === 'lock' ? R.h * 0.35 : R.h * 0.12;
+  ctx.fillStyle = vgrad(R.y, R.y + R.h, C.fill); ctx.fill();
+  ctx.shadowBlur = 0; ctx.lineWidth = Math.max(2, R.h * 0.04); ctx.strokeStyle = C.line; ctx.stroke();
+  ctx.save(); lozenge(R.x, R.y, R.w, R.h); ctx.clip();                      // top gloss
+  ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(R.x, R.y, R.w, R.h * 0.45); ctx.restore();
+  const br = R.h * 0.4, bx = R.x + R.h * 0.32 + br * 1.05;                  // badge + name
+  drawBadge(brand, bx, cy, br, look === 'wrong');
+  const tx = bx + br + R.h * 0.25, tw2 = R.x + R.w - R.h * 0.4 - tx;
+  label(BRAND[brand].name, tx, cy + 1, Math.min(R.h * 0.42, 40), C.text, 'left', tw2);
+  ctx.restore();
+}
+function drawPlates() {
+  const q = S.qs[S.qi];
+  if (!q) return;
+  L.rows.forEach((R, i) => {
+    let k = 1, dx = 0;
+    if (S.state === 'enter') k = easeOutBack(clamp((S.stateT - 0.35 - i * 0.1) / 0.35));
+    if (S.state === 'leave') k = 1 - easeInCubic(clamp(S.stateT / TUNING.leaveTime));
+    if (k <= 0.001) return;
+    const tw = S.wobble[i]; if (tw < 0.6) dx = Math.sin(tw * 38) * R.h * 0.07 * Math.exp(-tw * 6);
+    const look = plateLook(i), brand = q.options[i], mg = R.h * 0.45;
+    ctx.save(); ctx.globalAlpha = 0.45 * k; ctx.strokeStyle = '#9fb0ff'; ctx.lineWidth = 2;   // the quiz-show rail
+    ctx.beginPath(); ctx.moveTo(R.x - L.pad, R.y + R.h / 2); ctx.lineTo(R.x + R.w + L.pad, R.y + R.h / 2); ctx.stroke(); ctx.restore();
+    const bmp = cached(`plate|${brand}|${look}|${R.x},${R.y},${R.w}x${R.h}`, R.w + 2 * mg, R.h + 2 * mg, R.x - mg, R.y - mg, () => paintPlate(R, brand, look));
+    const pulse = look === 'right' && S.state === 'right' ? 1 + 0.05 * Math.max(0, Math.sin(S.stateT * 14)) : 1;
+    const cx = R.x + R.w / 2, cy = R.y + R.h / 2;
+    ctx.save(); ctx.translate(cx + dx, cy); ctx.scale(k * pulse, k * pulse); ctx.translate(-cx, -cy);
+    ctx.drawImage(bmp, R.x - mg, R.y - mg, R.w + 2 * mg, R.h + 2 * mg);
+    ctx.restore();
+  });
+}
+
+// ---------- Confetti (visual only) ----------
+const FX = [];
+const CONF = ['#ff4a5a', '#ffd23a', '#3fd46a', '#3f9bff', '#c56bff', '#ff8a2a'];
+function burst(x, y) {
+  if (S.sim) return;
+  if (x === undefined) { x = L.photo.x + L.photo.w / 2; y = L.photo.y + L.photo.h * 0.45; }
+  for (let i = 0; i < 70; i++) {
+    const a = rand(0, Math.PI * 2), v = rand(180, 620) * (L.m / 600);
+    FX.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 260 * (L.m / 600), r: rand(0, 6.28), vr: rand(-10, 10), s: rand(5, 10) * (L.m / 500), c: CONF[i % CONF.length], life: rand(1.2, 2), star: Math.random() < 0.25 });
+  }
+}
+function fxTick(dt) {
+  FX.forEach(p => { p.vy += 900 * (L.m / 600) * dt; p.vx *= 0.985; p.x += p.vx * dt; p.y += p.vy * dt; p.r += p.vr * dt; p.life -= dt; });
+  for (let i = FX.length - 1; i >= 0; i--) if (FX[i].life <= 0) FX.splice(i, 1);
+}
+function drawFx() {
+  FX.forEach(p => {
+    ctx.save(); ctx.globalAlpha = clamp(p.life / 0.4); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+    if (p.star) drawStar(0, 0, p.s * 0.9, true); else { ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); }
+    ctx.restore();
+  });
+}
+
+// ---------- Menu & final ----------
+function paintButton(r, icon) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(80,255,140,.7)'; ctx.shadowBlur = r * 0.5;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fillStyle = vgrad(-r, r, ['#8dffa8', '#22c04e', '#0d7a2c']); ctx.fill();
+  ctx.shadowBlur = 0; ctx.lineWidth = r * 0.08; ctx.strokeStyle = '#e8fff0'; ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  if (icon === 'play') { ctx.beginPath(); ctx.moveTo(-r * 0.28, -r * 0.42); ctx.lineTo(r * 0.48, 0); ctx.lineTo(-r * 0.28, r * 0.42); ctx.closePath(); ctx.lineJoin = 'round'; ctx.lineWidth = r * 0.1; ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.fill(); }
+  else {                                        // replay arrow
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.16; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.45, -Math.PI * 0.35, Math.PI * 1.35); ctx.stroke();
+    const a = -Math.PI * 0.35, ax = Math.cos(a) * r * 0.45, ay = Math.sin(a) * r * 0.45;
+    ctx.beginPath(); ctx.moveTo(ax + r * 0.24, ay - r * 0.02); ctx.lineTo(ax - r * 0.02, ay - r * 0.24); ctx.lineTo(ax - r * 0.05, ay + r * 0.12); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+function playButton(cx, cy, r, icon) {
+  const m = r * 1.7;
+  ctx.drawImage(cached(`btn|${icon}|${r}`, 2 * m, 2 * m, -m, -m, () => paintButton(r, icon)), cx - m, cy - m, 2 * m, 2 * m);
+}
+function drawMenu(t) {
+  const m = L.m, cx = W / 2, per = 2.6, k = Math.floor(t / per), f = clamp((t - k * per) / 0.5);
+  label(T.title, cx, H * 0.14, Math.min(m * 0.1, 64), '#ffd84a', 'center', W * 0.9, 900);
+  const fw = Math.min(W * 0.92, (H * 0.48) * 4 / 3, 680), fh = fw * 3 / 4;
+  const P = { x: cx - fw / 2, y: H * 0.47 - fh / 2, w: fw, h: fh };
+  const cur = CARS[k % CARS.length].img, prev = CARS[(k + CARS.length - 1) % CARS.length].img;
+  drawFrame(P, [{ src: prev }, { src: cur, alpha: f }], 'rgba(120,150,255,.6)');
+  [-1, 1].forEach(s2 => drawStar(cx + s2 * (fw / 2 + m * 0.01), P.y + m * 0.01, m * 0.05, true));
+  playButton(cx, Math.min(H * 0.82, P.y + fh + m * 0.17), Math.min(m * 0.12, 72), 'play');
+}
+function drawCup(cx, cy, s) {                   // trophy, s = height
+  ctx.save(); ctx.translate(cx, cy);
+  const gold = vgrad(-s / 2, s / 2, ['#fff4b0', '#ffd23a', '#e09a00', '#ffcf3a']);
+  ctx.fillStyle = gold; ctx.strokeStyle = '#a86400'; ctx.lineWidth = s * 0.025; ctx.lineJoin = 'round';
+  [-1, 1].forEach(d => { ctx.beginPath(); ctx.ellipse(d * s * 0.3, -s * 0.2, s * 0.14, s * 0.13, 0, 0, 7); ctx.lineWidth = s * 0.05; ctx.strokeStyle = '#e8a800'; ctx.stroke(); });
+  ctx.lineWidth = s * 0.025; ctx.strokeStyle = '#a86400';
+  ctx.beginPath(); ctx.moveTo(-s * 0.3, -s * 0.42); ctx.lineTo(s * 0.3, -s * 0.42); ctx.quadraticCurveTo(s * 0.3, s * 0.08, 0, s * 0.12); ctx.quadraticCurveTo(-s * 0.3, s * 0.08, -s * 0.3, -s * 0.42); ctx.fill(); ctx.stroke();
+  ctx.fillRect(-s * 0.06, s * 0.1, s * 0.12, s * 0.18); ctx.strokeRect(-s * 0.06, s * 0.1, s * 0.12, s * 0.18);
+  rr(-s * 0.22, s * 0.28, s * 0.44, s * 0.14, s * 0.03); ctx.fill(); ctx.stroke();
+  drawStar(0, -s * 0.18, s * 0.13, false);
+  ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.beginPath(); ctx.ellipse(-s * 0.15, -s * 0.22, s * 0.04, s * 0.13, 0.2, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function drawFinal(t) {
+  const m = L.m, cx = W / 2, k = easeOutBack(clamp(S.stateT / 0.6));
+  const gr = m * 0.42, glow = ctx.createRadialGradient(cx, H * 0.42, 0, cx, H * 0.42, gr);
+  glow.addColorStop(0, 'rgba(255,220,90,.55)'); glow.addColorStop(1, 'rgba(255,220,90,0)');
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, H * 0.42, gr, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(cx, H * 0.42); ctx.scale(k, k); drawCup(0, 0, Math.min(m * 0.5, 320)); ctx.restore();
+  const n = TUNING.questions, rad = Math.min(m * 0.42, 300);   // stars on an arc over the cup
+  for (let i = 0; i < n; i++) {
+    const a = Math.PI * (1.1 + 0.8 * i / (n - 1)), kk = easeOutBack(clamp((S.stateT - 0.4 - i * 0.08) / 0.3));
+    if (kk > 0 && S.stars[i]) drawStar(cx + Math.cos(a) * rad, H * 0.42 + Math.sin(a) * rad * 0.8 + 10, m * 0.04 * kk, S.stars[i] === 2);
+  }
+  if (S.stateT > 1.2) playButton(cx, H * 0.82, Math.min(m * 0.1, 60), 'replay');
+}
+
+// ---------- Render ----------
+function drawLoading() {                       // plain colour + progress bar, nothing else
+  ctx.fillStyle = '#14103a'; ctx.fillRect(0, 0, W, H);
+  const w = Math.min(W * 0.6, 320), h = Math.max(8, L.m * 0.02), x = (W - w) / 2, y = H / 2 - h / 2;
+  rr(x, y, w, h, h / 2); ctx.fillStyle = 'rgba(255,255,255,.15)'; ctx.fill();
+  const p = LOAD.total ? LOAD.done / LOAD.total : 1;
+  if (p > 0) { rr(x, y, Math.max(h, w * p), h, h / 2); ctx.fillStyle = '#ffd23a'; ctx.fill(); }
+}
+function render(now = 0) {
+  const t = now / 1000;
+  if (!L) L = layout();
+  if (!LOAD.ready) { drawLoading(); return; }
+  drawBg();
+  if (S.state === 'menu') drawMenu(t);
+  else if (S.state === 'final') drawFinal(t);
+  else { drawProgress(t); drawPhoto(); drawPlates(); }
+  drawFx();
+  if (DEV) label('DEV  N=next  F=final  R=restart', W - 8, H - 10, 11, '#ffe680', 'right', 0, 700);
+  if (DEBUG) label(`sound: ${AU.ctx ? AU.ctx.state : 'no context (tap)'} · on ${AU.enabled} · voices ${Object.keys(VOICE.buf).length}/${VOICE_KEYS.length} · lang ${LANG}`, 8, H - 26, 12, '#9fffb0', 'left', W - 16, 700);
+}
+
+// ---------- Input (touch, mouse, keyboard) ----------
+// Forgiving for small fingers: the whole answer column counts (pointed ends, the gaps between
+// plates, a margin around the column); a tap goes to the plate whose centre line is nearest.
+function hitPlate(x, y) {
+  const R0 = L.rows[0], RN = L.rows[L.rows.length - 1], m = L.gap * 1.5;
+  if (x < R0.x - L.pad || x > R0.x + R0.w + L.pad || y < R0.y - m || y > RN.y + RN.h + m) return -1;
+  let best = -1, bd = Infinity;
+  L.rows.forEach((R, i) => { const d = Math.abs(y - (R.y + R.h / 2)); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function toCanvas(e) {                         // client px → canvas px, whatever the CSS box is
+  const r = cv.getBoundingClientRect ? cv.getBoundingClientRect() : { left: 0, top: 0, width: W, height: H };
+  return { x: (e.clientX - r.left) * W / (r.width || W), y: (e.clientY - r.top) * H / (r.height || H) };
+}
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); audioInit();
+  if (S.paused || !LOAD.ready) return;
+  if (S.state === 'menu') { startRound(); return; }
+  if (S.state === 'final') { if (S.stateT > 1.2) { startLevel(S.level + 1); startRound(); } return; }
+  if (S.state === 'enter' && S.stateT > 0.55) setState('ask');   // plates are already on screen: don't eat early taps
+  if (S.state === 'ask') { const p = toCanvas(e); const i = hitPlate(p.x, p.y); if (i >= 0) pick(i); }
+});
+window.addEventListener('keydown', e => {
+  audioInit();
+  if (!LOAD.ready) return;
+  if (S.state === 'ask' && /^Digit[1-4]$/.test(e.code)) pick(+e.code.slice(5) - 1);
+  if (!DEV) return;
+  if (e.code === 'KeyN' && S.state === 'ask') pick(S.qs[S.qi].answer);
+  if (e.code === 'KeyF') { S.stars = S.qs.map((_, i) => (i % 3 ? 2 : 1)); setState('final'); burst(W / 2, H * 0.4); }
+  if (e.code === 'KeyR') { startLevel(S.level); startRound(); }
+});
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---------- Pause / resume: only via the SDK (never the Page Visibility API) ----------
+if (YT) {
+  YT.system.onPause(() => { S.paused = true; persist(); hush(); if (AU.ctx) AU.ctx.suspend(); });
+  YT.system.onResume(() => { S.paused = false; if (AU.ctx) AU.ctx.resume(); });
+}
+
+// ---------- Main loop & boot ----------
+// Battery: the picture is redrawn only while something moves (a car driving in, a plate lighting up,
+// confetti, the menu cross-fade), at most ~60 times a second even on 120 Hz phones. While the child
+// is thinking the screen is still and nothing is drawn at all.
+function animating(now) {
+  if (!LOAD.ready || FX.length) return true;
+  switch (S.state) {
+    case 'enter': case 'lock': case 'right': case 'leave': return true;
+    case 'final': return S.stateT < 2.2;
+    case 'ask': return S.wobble.some(w => w < 0.6);
+    case 'menu': { const t = now / 1000, per = 2.6; return t - Math.floor(t / per) * per < 0.6; }
+  }
+  return false;
+}
+let lastT = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  if (!S.paused) {
+    update(dt); fxTick(dt);
+    const anim = animating(now);
+    if ((anim || DRAW.was || DRAW.need) && now - DRAW.last >= 15) { render(now); DRAW.last = now; DRAW.need = false; DRAW.was = anim; }
+  }
+  requestAnimationFrame(frame);
+}
+resize();
+startLevel(1);
+render();                                      // the loading screen is the first frame
+if (YT) YT.game.firstFrameReady();
+requestAnimationFrame(t => { lastT = t; frame(t); });
+Promise.all([loadSave(), loadAll()]).then(([save]) => {
+  saveLoaded = true;
+  S.best = save.best;
+  const devLevel = DEV ? parseInt(URLQ.get('level'), 10) : NaN;
+  startLevel(devLevel >= 1 ? devLevel : Math.max(1, save.level));
+  if (DEV && URLQ.has('q')) { startQuestion(clamp(parseInt(URLQ.get('q'), 10) - 1, 0, TUNING.questions - 1)); S.state = 'ask'; }
+  LOAD.ready = true; DRAW.need = true;
+  if (YT) YT.game.gameReady();                 // the menu is drawn and input is live
+});
+</script>
+</body>
+</html>
