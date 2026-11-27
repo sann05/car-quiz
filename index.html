@@ -106,7 +106,7 @@ async function loadSave() {
 }
 function persist(level = S.level) {
   if (!saveLoaded) return;
-  const data = JSON.stringify({ level, best: S.best, seen: S.seen });
+  const data = JSON.stringify({ level, best: S.best, seen: S.seen, salt: S.salt });
   try { if (YT) YT.game.saveData(data).catch(() => {}); else localStorage.setItem(SAVE_KEY, data); } catch (e) {}
 }
 
@@ -234,25 +234,26 @@ function keepPhotos(keep) {
 const img = src => IMG[src] || null;
 
 // ---------- State ----------
-const S = { seen: {}, lockFor: 0.6, level: 1, state: 'menu', stateT: 0, rs: 1, sim: false, paused: false, best: 0,
+const S = { seen: {}, salt: 0, lockFor: 0.6, level: 1, state: 'menu', stateT: 0, rs: 1, sim: false, paused: false, best: 0,
             qs: [], qi: 0, picked: -1, tries: 0, stars: [], wobble: [9, 9, 9, 9], wrong: [false, false, false, false] };
 
 // Each brand walks through all its photos (in a fixed shuffled order) before any repeats;
 // S.seen[brand] = how many times the brand was asked so far (saved).
 const ORDER = {};
 function photoOrder(brand) {
-  if (!ORDER[brand]) {
+  const key = brand + '|' + S.salt;
+  if (!ORDER[key]) {
     const list = CARS.filter(c => c.brand === brand);
-    let h = 2166136261; for (const ch of brand) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    let h = 2166136261 ^ S.salt; for (const ch of brand) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);   // salt: own order per device
     let a = h >>> 0;
     const r = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
     for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-    ORDER[brand] = list;
+    ORDER[key] = list;
   }
-  return ORDER[brand];
+  return ORDER[key];
 }
 function buildRound(n) {
-  S.rs = n * 7919 + 1;
+  S.rs = (Math.imul(n, 7919) + 1 + Math.imul(S.salt, 2654435761)) | 0;   // round n on this device
   const withCars = gshuffle(BRANDS.filter(b => CARS.some(c => c.brand === b.id)).map(b => b.id));
   const qs = [], used = {};
   for (let i = 0; i < TUNING.questions; i++) {
@@ -284,7 +285,8 @@ function beginRound() {                        // menu / cup / restart: this rou
 }
 function startRound() {
   S.qs.forEach(q => { S.seen[q.brand] = (S.seen[q.brand] || 0) + 1; });
-  persist();
+  persist(S.level + 1);                          // a round counts once it starts: quitting mid-round and
+                                                 // coming back gives a new round, not the same order again
   const next = buildRound(S.level + 1);         // exactly the round the cup's replay will start
   keepPhotos([...roundPhotos(S.qs), ...roundPhotos(next)]);
   if (!S.sim) roundPhotos(next).forEach(loadImg);
@@ -742,6 +744,8 @@ requestAnimationFrame(t => { lastT = t; frame(t); });
 loadSave().then(save => {
   saveLoaded = true;
   S.best = save.best; S.seen = save.seen && typeof save.seen === 'object' ? save.seen : {};
+  S.salt = Number.isInteger(save.salt) && save.salt ? save.salt : (1 + Math.floor(Math.random() * 2147483646));   // once per device
+  if (save.salt !== S.salt) persist(Math.max(1, save.level));
   const devLevel = DEV ? parseInt(URLQ.get('level'), 10) : NaN;
   startLevel(devLevel >= 1 ? devLevel : Math.max(1, save.level));
   return track([...BRANDS.map(b => loadImg(b.logo)), ...VOICE_KEYS.map(loadVoice), ...roundPhotos(S.qs).map(loadImg)]);
