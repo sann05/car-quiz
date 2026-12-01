@@ -132,6 +132,17 @@ function audioInit() {
   }
 }
 ['pointerup', 'touchend', 'click'].forEach(t => window.addEventListener(t, audioInit, { passive: true }));
+// Locking the phone can leave the audio context dead for good (iOS: "interrupted", or "running" but
+// silent; resume() does not bring it back). frame() notices the long gap while the screen was off and
+// calls this: the old context is closed and a fresh one made (suspended until the next touch ends) and
+// the voice clips are decoded into it again. No Page Visibility API (Playables cert).
+function audioRebuild() {
+  if (!AU.ctx) return;                           // never started: nothing to rebuild
+  const old = AU.ctx;
+  stopVoice(); AU.ctx = null; AU.master = null; VOICE.buf = {}; VOICE.dec = {};
+  try { old.close(); } catch (e) {}
+  audioInit();
+}
 function setAudio(on) { AU.enabled = on; if (AU.master) AU.master.gain.value = on ? 0.5 : 0; if (!on) hush(); }
 if (YT) YT.system.onAudioEnabledChange(setAudio);
 function quiet() { return S.sim || !AU.ctx || !AU.enabled || S.paused; }
@@ -155,14 +166,17 @@ const SFX = {
 // Languages without clips fall back to the device's speech synthesis.
 const VOICE_LANG = 'ru';                       // one recorded voice for every device language (the player is Russian-speaking)
 const VOICE_KEYS = BRANDS.map(b => b.id);      // only the tapped brand is ever spoken
-const VOICE = { raw: {}, buf: {}, playing: [], until: 0 };
+const VOICE = { raw: {}, buf: {}, dec: {}, playing: [], until: 0 };   // raw files are kept: a new context decodes them again
 const voiceFile = k => `assets/voice/${VOICE_LANG}/${k}.wav`;   // plain WAV: every browser decodes it
 function decodeVoices() {
-  if (!AU.ctx) return;
+  const ctx = AU.ctx;
+  if (!ctx) return;
   Object.keys(VOICE.raw).forEach(k => {
-    if (VOICE.buf[k] || !VOICE.raw[k]) return;
-    const data = VOICE.raw[k]; VOICE.raw[k] = null;
-    try { AU.ctx.decodeAudioData(data, b => { VOICE.buf[k] = b; }, () => {}); } catch (e) {}
+    if (VOICE.buf[k] || VOICE.dec[k] || !VOICE.raw[k]) return;
+    VOICE.dec[k] = true;
+    try {                                        // decode a copy: decodeAudioData empties the buffer it gets
+      ctx.decodeAudioData(VOICE.raw[k].slice(0), b => { if (AU.ctx === ctx) { VOICE.buf[k] = b; delete VOICE.dec[k]; } }, () => { delete VOICE.dec[k]; });
+    } catch (e) { delete VOICE.dec[k]; }
   });
 }
 function stopVoice() {
@@ -633,11 +647,19 @@ function paintButton(r, icon) {
   ctx.shadowBlur = 0; ctx.lineWidth = r * 0.08; ctx.strokeStyle = '#e8fff0'; ctx.stroke();
   ctx.fillStyle = '#ffffff';
   if (icon === 'play') { ctx.beginPath(); ctx.moveTo(-r * 0.28, -r * 0.42); ctx.lineTo(r * 0.48, 0); ctx.lineTo(-r * 0.28, r * 0.42); ctx.closePath(); ctx.lineJoin = 'round'; ctx.lineWidth = r * 0.1; ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.fill(); }
-  else {                                        // replay arrow
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.16; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(0, 0, r * 0.45, -Math.PI * 0.35, Math.PI * 1.35); ctx.stroke();
-    const a = -Math.PI * 0.35, ax = Math.cos(a) * r * 0.45, ay = Math.sin(a) * r * 0.45;
-    ctx.beginPath(); ctx.moveTo(ax + r * 0.24, ay - r * 0.02); ctx.lineTo(ax - r * 0.02, ay - r * 0.24); ctx.lineTo(ax - r * 0.05, ay + r * 0.12); ctx.closePath(); ctx.fill();
+  else {                                        // replay: "start again" = a circular arrow turning back (counter-
+    ctx.scale(-1, 1);                           // clockwise, like the usual replay sign): drawn clockwise, then mirrored
+    const R = r * 0.42, s0 = -0.3 * Math.PI, e = 1.2 * Math.PI;    // gap at the top
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.15; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 0, R, s0, e); ctx.stroke();
+    const px = Math.cos(e) * R, py = Math.sin(e) * R;               // end of the arc
+    const tx = -Math.sin(e), ty = Math.cos(e);                      // direction of travel (clockwise)
+    const nx = Math.cos(e), ny = Math.sin(e), L = r * 0.3, wd = r * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(px + tx * L, py + ty * L);
+    ctx.lineTo(px + nx * wd - tx * L * 0.2, py + ny * wd - ty * L * 0.2);
+    ctx.lineTo(px - nx * wd - tx * L * 0.2, py - ny * wd - ty * L * 0.2);
+    ctx.closePath(); ctx.fill();
   }
   ctx.restore();
 }
@@ -758,6 +780,7 @@ function animating(now) {
 }
 let lastT = 0;
 function frame(now) {
+  if (now - lastT > 1500 && !S.paused) audioRebuild();   // frames stopped for a while: the screen was off
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   if (!S.paused) {
     update(dt); fxTick(dt);
